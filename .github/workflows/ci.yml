@@ -31,7 +31,9 @@ jobs:
         uses: arduino/setup-task@v2
 
       - name: Install golangci-lint
-        uses: taiki-e/install-action@golangci-lint
+        uses: taiki-e/install-action@v2
+        with:
+          tool: golangci-lint
 
       - name: Install JS dependencies
         run: bun install --frozen-lockfile

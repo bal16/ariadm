@@ -34,7 +34,9 @@ jobs:
         uses: arduino/setup-task@v2
 
       - name: Install git-cliff
-        uses: taiki-e/install-action@git-cliff
+        uses: taiki-e/install-action@v2
+        with:
+          tool: git-cliff
 
       - name: Install JS dependencies
         run: bun install --frozen-lockfile
