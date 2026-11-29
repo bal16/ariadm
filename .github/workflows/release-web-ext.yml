@@ -1,0 +1,128 @@
+name: Release Web Extension
+
+on:
+  push:
+    tags:
+      - 'ext-v[0-9]+.[0-9]+.[0-9]+*'
+
+permissions:
+  contents: write
+
+jobs:
+  release-web-ext:
+    name: Build, Sign & Publish Web Extension
+    runs-on: ubuntu-24.04
+    environment: release
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify manifest version matches tag
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#ext-v}"
+          MANIFEST_VERSION=$(node -p 'require("./web-extension/public/manifest.json").version')
+          if [ "$TAG_VERSION" != "$MANIFEST_VERSION" ]; then
+            echo "Error: tag version ($TAG_VERSION) does not match web-extension/public/manifest.json ($MANIFEST_VERSION)"
+            exit 1
+          fi
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Setup Task
+        uses: arduino/setup-task@v2
+
+      - name: Install git-cliff
+        uses: taiki-e/install-action@git-cliff
+
+      - name: Install JS dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Lint, format check & typecheck web-extension
+        run: |
+          bunx oxfmt --check web-extension/src
+          bunx oxlint web-extension/src
+          bun run --cwd web-extension typecheck
+
+      - name: Build web extension (zip & unsigned xpi)
+        run: |
+          VERSION="${GITHUB_REF_NAME#ext-v}"
+          task build:web-extension
+          mv bin/ariadm-web-extension.zip "bin/ariadm-web-extension-${VERSION}.zip"
+          mv bin/ariadm-web-extension.xpi "bin/ariadm-web-extension-${VERSION}.xpi"
+
+      - name: Build & sign Chrome CRX
+        if: ${{ secrets.CRX_KEY_PEM != '' }}
+        env:
+          CRX_KEY_PEM: ${{ secrets.CRX_KEY_PEM }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#ext-v}"
+          TMP_KEY=$(mktemp)
+          trap 'rm -f "$TMP_KEY"' EXIT
+          printf '%s\n' "$CRX_KEY_PEM" > "$TMP_KEY"
+          CRX_KEY="$TMP_KEY" task build:web-extension:crx
+          mv bin/ariadm-web-extension.crx "bin/ariadm-web-extension-${VERSION}.crx"
+          zip -j "bin/ariadm-web-extension-${VERSION}-crx.zip" "bin/ariadm-web-extension-${VERSION}.crx"
+
+      - name: Build & sign Firefox XPI
+        if: ${{ secrets.WEB_EXT_API_KEY != '' && secrets.WEB_EXT_API_SECRET != '' }}
+        env:
+          WEB_EXT_API_KEY: ${{ secrets.WEB_EXT_API_KEY }}
+          WEB_EXT_API_SECRET: ${{ secrets.WEB_EXT_API_SECRET }}
+          WEB_EXT_FORCE: "1"
+        run: |
+          VERSION="${GITHUB_REF_NAME#ext-v}"
+          task build:web-extension:xpi:signed
+          SIGNED_XPI=$(find bin -maxdepth 1 -name '*.xpi' ! -name "ariadm-web-extension-${VERSION}.xpi" | head -n 1)
+          if [ -n "$SIGNED_XPI" ]; then
+            mv "$SIGNED_XPI" "bin/ariadm-web-extension-${VERSION}-signed.xpi"
+          fi
+
+      - name: Generate SHA256 checksums
+        working-directory: bin
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Generate release notes with git-cliff
+        run: |
+          VERSION="${GITHUB_REF_NAME#ext-v}"
+          CHANGELOG=$(git-cliff \
+            --config cliff.toml \
+            --tag-pattern "^ext-v[0-9]" \
+            --include-path "web-extension/**" \
+            --current)
+
+          {
+            echo "## AriaDM Web Extension ${GITHUB_REF_NAME#ext-}"
+            echo ""
+            if [ -n "$CHANGELOG" ]; then
+              echo "$CHANGELOG"
+              echo ""
+            fi
+            cat <<EOF
+          ### Included artifacts
+
+          Web extension:
+          - \`ariadm-web-extension-${VERSION}.zip\` — Unsigned extension package. Use for Chrome Web Store/Firefox AMO submission or unpacked testing.
+          - \`ariadm-web-extension-${VERSION}.xpi\` — Firefox extension package (unsigned). For development/unpacked or store submission.
+          - \`ariadm-web-extension-${VERSION}-signed.xpi\` — Firefox extension package signed by AMO. Use for self-hosted Firefox installation.
+          - \`ariadm-web-extension-${VERSION}.crx\` — Chrome/Chromium extension package signed with the project key. Use for self-hosted Chrome installation.
+          - \`ariadm-web-extension-${VERSION}-crx.zip\` — ZIP archive generated alongside the CRX. Useful for store submission or unpacked Chrome testing.
+          - \`SHA256SUMS.txt\` — SHA-256 checksums for all release artifacts.
+
+          ### Notes
+          - The web extension connects to the local AriaDM HTTP listener on \`localhost\`.
+          - Keep \`web-extension/key.pem\` private if you rebuild the CRX yourself.
+          EOF
+          } > RELEASE_NOTES.md
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "Web Extension ${{ github.ref_name }}"
+          body_path: RELEASE_NOTES.md
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: |
+            bin/ariadm-web-extension-*
+            bin/SHA256SUMS.txt

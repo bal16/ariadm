@@ -1,0 +1,171 @@
+name: Release Desktop (Linux)
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+
+permissions:
+  contents: write
+
+jobs:
+  release-linux:
+    name: Build & Publish Linux Release
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Setup Task
+        uses: arduino/setup-task@v2
+
+      - name: Install golangci-lint
+        uses: golangci/golangci-lint-action@v6
+        with:
+          install-mode: binary
+          version: latest
+          skip-pkg-cache: true
+          args: --version
+
+      - name: Install git-cliff
+        uses: taiki-e/install-action@git-cliff
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-dev libwebkit2gtk-4.1-dev \
+            libgtk-4-dev libwebkitgtk-6.0-dev \
+            libfuse2t64 file
+
+      - name: Install Wails v3 CLI
+        run: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0
+
+      - name: Install JS dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run checks
+        run: task check
+
+      - name: Set release version in build metadata and build artifacts
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          sed -i "s/^  version: \".*\"/  version: \"${VERSION}\"/" build/config.yml
+          sed -i "s/^version: \".*\"/version: \"${VERSION}\"/" build/linux/nfpm/nfpm.yaml
+          task build:release
+
+          mv bin/ariadm "bin/ariadm-${VERSION}"
+          mv bin/ariadm-source.zip "bin/ariadm-${VERSION}-source.zip"
+          mv bin/ariadm-x86_64.AppImage "bin/ariadm-${VERSION}-x86_64.AppImage"
+          mv bin/ariadm.deb "bin/ariadm-${VERSION}.deb"
+          mv bin/ariadm.rpm "bin/ariadm-${VERSION}.rpm"
+          mv bin/ariadm.pkg.tar.zst "bin/ariadm-${VERSION}.pkg.tar.zst"
+
+      - name: Fetch latest web extension artifacts
+        id: fetch-ext
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          EXT_TAG=$(gh release list --limit 30 --json tagName,isDraft \
+            -q '[.[] | select(.isDraft == false and (.tagName | startswith("ext-v")))] | .[0].tagName // ""')
+
+          if [ -z "$EXT_TAG" ]; then
+            EXT_TAG=$(gh release list --limit 30 --json tagName,isDraft \
+              -q "[.[] | select(.isDraft == false and .tagName != \"${GITHUB_REF_NAME}\" and (.tagName | startswith(\"v\")))] | .[0].tagName // \"\"")
+          fi
+
+          if [ -n "$EXT_TAG" ]; then
+            echo "Downloading web extension artifacts from $EXT_TAG"
+            if gh release download "$EXT_TAG" --dir bin --pattern 'ariadm-web-extension*' --clobber; then
+              echo "tag=$EXT_TAG" >> "$GITHUB_OUTPUT"
+            else
+              echo "Warning: failed to download web extension artifacts from $EXT_TAG"
+            fi
+          else
+            echo "No previous release with web extension artifacts found; skipping."
+          fi
+
+      - name: Generate SHA256 checksums
+        working-directory: bin
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Generate release notes with git-cliff
+        env:
+          EXT_TAG: ${{ steps.fetch-ext.outputs.tag }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          CHANGELOG=$(git-cliff \
+            --config cliff.toml \
+            --tag-pattern "^v[0-9]" \
+            --exclude-path "web-extension/**" \
+            --current)
+
+          {
+            echo "## AriaDM ${GITHUB_REF_NAME}"
+            echo ""
+            if [ -n "$CHANGELOG" ]; then
+              echo "$CHANGELOG"
+              echo ""
+            fi
+            cat <<EOF
+          ### Included artifacts
+
+          Desktop app:
+          - \`ariadm-${VERSION}\` — Linux executable binary. Run directly after \`chmod +x\`.
+          - \`ariadm-${VERSION}-x86_64.AppImage\` — Portable Linux app. Run directly without installation.
+          - \`ariadm-${VERSION}.deb\` — Debian/Ubuntu package. Install with \`sudo apt install ./ariadm-${VERSION}.deb\` or \`sudo dpkg -i ariadm-${VERSION}.deb\`.
+          - \`ariadm-${VERSION}.rpm\` — Fedora/RHEL/openSUSE package. Install with \`sudo rpm -i ariadm-${VERSION}.rpm\` or \`sudo dnf install ./ariadm-${VERSION}.rpm\`.
+          - \`ariadm-${VERSION}.pkg.tar.zst\` — Arch Linux package. Install with \`sudo pacman -U ariadm-${VERSION}.pkg.tar.zst\`.
+          - \`ariadm-${VERSION}-source.zip\` — Source code snapshot of this release.
+          - \`SHA256SUMS.txt\` — SHA-256 checksums for all release artifacts.
+          EOF
+
+            if [ -n "$EXT_TAG" ]; then
+              EXT_SUFFIX=""
+              if [[ "$EXT_TAG" == ext-v* ]]; then
+                EXT_SUFFIX="-${EXT_TAG#ext-v}"
+              fi
+              echo ""
+              echo "Web extension (bundled from \`${EXT_TAG}\`):"
+              cat <<EOF
+          - \`ariadm-web-extension${EXT_SUFFIX}.zip\` — Unsigned extension package. Use for Chrome Web Store/Firefox AMO submission or unpacked testing.
+          - \`ariadm-web-extension${EXT_SUFFIX}.xpi\` — Firefox extension package (unsigned). For development/unpacked or store submission.
+          - \`ariadm-web-extension${EXT_SUFFIX}-signed.xpi\` — Firefox extension package signed by AMO. Use for self-hosted Firefox installation.
+          - \`ariadm-web-extension${EXT_SUFFIX}.crx\` — Chrome/Chromium extension package signed with the project key. Use for self-hosted Chrome installation.
+          - \`ariadm-web-extension${EXT_SUFFIX}-crx.zip\` — ZIP archive generated alongside the CRX. Useful for store submission or unpacked Chrome testing.
+          EOF
+            fi
+
+            cat <<'EOF'
+
+          ### Notes
+          - Linux desktop builds require the usual webview/runtime dependencies for Wails apps.
+          EOF
+            if [ -n "$EXT_TAG" ]; then
+              cat <<'EOF'
+          - The web extension connects to the local AriaDM HTTP listener on `localhost`.
+          - Keep `web-extension/key.pem` private if you rebuild the CRX yourself.
+          EOF
+            fi
+          } > RELEASE_NOTES.md
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ github.ref_name }}
+          body_path: RELEASE_NOTES.md
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: |
+            bin/ariadm-*
+            bin/SHA256SUMS.txt
