@@ -1,0 +1,38 @@
+# git-cliff configuration for AriaDM
+# https://git-cliff.org/docs/configuration
+
+[changelog]
+header = ""
+body = """
+{% if commits %}\
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim | upper_first }}
+{% for commit in commits %}
+- {% if commit.scope %}*({{ commit.scope }})* {% endif %}\
+{% if commit.breaking %}[**breaking**] {% endif %}\
+{{ commit.message | upper_first }}\
+{% endfor %}
+{% endfor %}
+{% endif %}\
+"""
+trim = true
+footer = ""
+
+[git]
+conventional_commits = true
+filter_unconventional = true
+split_commits = false
+commit_parsers = [
+  { message = "^feat", group = "<!-- 0 -->Features" },
+  { message = "^fix", group = "<!-- 1 -->Bug Fixes" },
+  { message = "^perf", group = "<!-- 2 -->Performance" },
+  { message = "^refactor", group = "<!-- 3 -->Refactor" },
+  { message = "^doc", group = "<!-- 4 -->Documentation" },
+  { message = "^test", group = "<!-- 5 -->Testing" },
+  { message = "^build|^ci", group = "<!-- 6 -->Build & CI" },
+  { message = "^chore\\(release\\)|^chore: bump", skip = true },
+  { message = "^chore", group = "<!-- 7 -->Miscellaneous" },
+]
+filter_commits = false
+topo_order = false
+sort_commits = "oldest"
