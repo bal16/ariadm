@@ -1,6 +1,6 @@
 {
   "name": "AriaDM",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Send downloads from your browser to the AriaDM desktop app.",
   "manifest_version": 3,
   "icons": {
