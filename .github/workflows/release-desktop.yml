@@ -113,7 +113,7 @@ jobs:
             --config cliff.toml \
             --tag-pattern "^v[0-9]" \
             --exclude-path "web-extension/**" \
-            --current)
+            --latest)
 
           {
             echo "## AriaDM ${GITHUB_REF_NAME}"
