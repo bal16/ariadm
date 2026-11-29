@@ -29,6 +29,8 @@ jobs:
 
       - name: Setup Task
         uses: arduino/setup-task@v2
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install golangci-lint & git-cliff
         uses: taiki-e/install-action@v2
